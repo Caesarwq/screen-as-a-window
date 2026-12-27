@@ -1,0 +1,32 @@
+# Unity
+/ScreenAsWindow/Library/
+/ScreenAsWindow/Temp/
+/ScreenAsWindow/Obj/
+/ScreenAsWindow/obj/
+/ScreenAsWindow/Logs/
+/ScreenAsWindow/UserSettings/
+/ScreenAsWindow/Builds/
+*.csproj
+*.sln
+*.slnx
+
+# OpenCvSharp binaries: downloaded by OpenCvSharp_Kur.bat
+/ScreenAsWindow/Assets/Plugins/**/*.dll
+
+# Recordings: only the ones reported in the README
+/ScreenAsWindow/Measurements/*
+!/ScreenAsWindow/Measurements/eye_log_20261227_162549.csv
+!/ScreenAsWindow/Measurements/eye_log_20261227_162650.csv
+!/ScreenAsWindow/Measurements/eye_log_20261227_162747.csv
+!/ScreenAsWindow/Measurements/eye_log_20261227_163035.csv
+!/ScreenAsWindow/Measurements/latency_20261227_163011.csv
+
+# Local files
+/_yedek/
+/Docs/*
+!/Docs/images/
+/K_config/*.png
+/Calibration/camera_calib_eski.json
+__pycache__/
+desktop.ini
+Thumbs.db

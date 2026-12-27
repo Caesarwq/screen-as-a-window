@@ -1,0 +1,452 @@
+// CSE462 - Adim 3 + 4: Monitor tespiti, poz (PnP) ve goz konumu.
+// Arka plan thread'inde: kamera karesi -> ArUco tespiti -> solvePnP (IPPE) -> e = -R^T t (W, mm).
+// Ana thread: kamera goruntusunu (debug cizimleriyle) VideoView'a basar, degerleri ekrana yazar.
+// R tusu: ham ve filtreli goz konumunu CSV'ye kaydetmeyi baslat/durdur (jitter olcumu icin).
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using OpenCvSharp;
+using OpenCvSharp.Aruco;
+using UnityEngine;
+
+[RequireComponent(typeof(WindowModel), typeof(MarkerOverlay))]
+public class MonitorTracker : MonoBehaviour
+{
+    [Header("Kamera")]
+    [Tooltip("Telefon uygulamasinin (Iriun/DroidCam) sanal kamera indeksi. Calismazsa 0,1,2 dene.")]
+    public int cameraIndex = 1;
+    public int requestWidth = 1280;
+    public int requestHeight = 720;
+    public bool useDirectShow = true;
+
+    [Header("Durum (salt okunur)")]
+    public bool poseValid;
+    public Vector3 eyeW;               // goz (kamera merkezi) W'de, mm
+    public float reprojErrorPx;        // marker koselerinin ortalama yeniden izdusum hatasi
+    public int markersFound;
+    public float trackerFps;
+
+    [Tooltip("Marker ve ekran cizgilerini kamera goruntusune ciz (D tusu)")]
+    public volatile bool drawDebug = false;
+
+    /// Bir kareye ait poz. R, t: W -> kamera. eye: goz, W'de mm.
+    public struct Pose
+    {
+        public bool valid;
+        public double[,] R;
+        public double[] t;
+        public Vector3 eye;
+        public long ticks;       // karenin alindigi an
+        public int points;       // PnP'de kullanilan nokta sayisi
+        public bool flow;        // marker yerine optik akisla bulundu
+        public float err;        // yeniden izdusum hatasi (px)
+        public float cornerErr;  // ekran kosesi kontrolu (px), olculmediyse -1
+        public bool latencySeen; // gecikme marker'i bu karede goruldu
+    }
+
+    // Diger script'ler icin
+    public double[] Rvec { get; private set; } = new double[3];
+    public double[] Tvec { get; private set; } = new double[3];
+    public Point2f[] ScreenCornersImg { get; private set; } = new Point2f[4]; // sol-ust, sag-ust, sag-alt, sol-alt
+    public CameraCalibData Calib { get; private set; }
+    public Texture2D CameraTexture { get; private set; }
+    public long FrameTimestampTicks { get; private set; }  // gecikme olcumu icin
+
+    WindowModel win;
+    MarkerOverlay overlay;
+    Thread worker;
+    volatile bool running;
+    readonly object lockObj = new object();
+
+    // thread -> ana thread paylasilan veri
+    byte[] frameBuffer;
+    int frameW, frameH;
+    bool newFrame;
+    Point3f[][] markerCornersW;
+    Point3f[] screenCornersW;
+
+    Pose pose, earlyPose;
+    bool earlyPending;
+    volatile bool recording;
+    [NonSerialized] public volatile bool fishTank;
+    LatencyMeter meter;
+    WindowRenderer view;
+    float latencyMs;
+
+    // CSV kayit
+    StreamWriter csv;
+
+    void Start()
+    {
+        win = GetComponent<WindowModel>();
+        overlay = GetComponent<MarkerOverlay>();
+        view = GetComponent<WindowRenderer>();
+        if (view == null) view = gameObject.AddComponent<WindowRenderer>();
+        meter = GetComponent<LatencyMeter>();
+        if (meter == null) meter = gameObject.AddComponent<LatencyMeter>();
+        Calib = CameraCalibData.Load();
+        if (Calib == null) { enabled = false; return; }
+
+        markerCornersW = new Point3f[WindowModel.TrackedIds][];
+        for (int i = 0; i < WindowModel.TrackedIds; i++) markerCornersW[i] = win.MarkerCornersW(i);
+        screenCornersW = win.ScreenCornersW();
+
+        running = true;
+        worker = new Thread(TrackLoop) { IsBackground = true, Name = "MonitorTracker" };
+        worker.Start();
+    }
+
+    // Olcum (18 marker, hizli hareket): 1 marker'la goz 8-14 cm, 2 marker'la 4-6 cm sapiyor;
+    // ayni karelerde optik akis ~1 cm. Bu yuzden en az 3 marker'lik nokta istenir.
+    const int MinPoints = 12;
+    const int MaxFlowFrames = 15;     // akis hatasi birikir; en fazla ~0.5 sn marker'siz devam et
+
+    /// Noktalari onceki kareden bu kareye izler; geri izlemede ayni yere donmeyenleri atar.
+    static void TrackFlow(Mat prev, Mat cur, List<Point3f> pObj, List<Point2f> pImg,
+                          List<Point3f> outObj, List<Point2f> outImg)
+    {
+        outObj.Clear(); outImg.Clear();
+        var a = pImg.ToArray();
+        var b = new Point2f[a.Length];
+        var back = new Point2f[a.Length];
+        var size = new Size(31, 31);
+        Cv2.CalcOpticalFlowPyrLK(prev, cur, a, ref b, out byte[] s1, out _, size, 4);
+        Cv2.CalcOpticalFlowPyrLK(cur, prev, b, ref back, out byte[] s2, out _, size, 4);
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (s1[i] == 0 || s2[i] == 0) continue;
+            double dx = back[i].X - a[i].X, dy = back[i].Y - a[i].Y;
+            if (dx * dx + dy * dy > 1) continue;
+            outObj.Add(pObj[i]); outImg.Add(b[i]);
+        }
+    }
+
+    /// Geometrik tutarlilik kontrolu: kosedeki marker PnP'ye KATILMADAN poz bulunur, sonra o marker'in
+    /// ekran kosesine en yakin noktasi (kenardan ~1 cm) izdusurulup goruntude bulunan yeriyle karsilastirilir.
+    float HoldOutCornerError(Point2f[][] corners, int[] best, int first, double[,] K, double[] dist, double[] rv, double[] tv)
+    {
+        double sum = 0; int n = 0;
+        var o = new List<Point3f>(); var m = new List<Point2f>();
+        for (int c = 0; c < 4; c++)
+        {
+            int id = first + c;
+            if (best[id] == 0) continue;
+            o.Clear(); m.Clear();
+            for (int k = 0; k < best.Length; k++)
+                if (k != id && best[k] != 0) { o.AddRange(markerCornersW[k]); m.AddRange(corners[best[k] - 1]); }
+            if (o.Count < MinPoints) continue;
+            var r = (double[])rv.Clone(); var t = (double[])tv.Clone();
+            Cv2.SolvePnP(o, m, K, dist, ref r, ref t, true, SolvePnPFlags.Iterative);
+            Cv2.ProjectPoints(new[] { markerCornersW[id][c] }, r, t, K, dist, out Point2f[] p, out _);
+            Point2f d = corners[best[id] - 1][c];
+            sum += Math.Sqrt((p[0].X - d.X) * (p[0].X - d.X) + (p[0].Y - d.Y) * (p[0].Y - d.Y)); n++;
+        }
+        return n > 0 ? (float)(sum / n) : -1;
+    }
+
+    static double QuadArea(Point2f[] c)
+    {
+        double a = 0;
+        for (int i = 0; i < c.Length; i++)
+        {
+            var p = c[i]; var q = c[(i + 1) % c.Length];
+            a += p.X * q.Y - q.X * p.Y;
+        }
+        return Math.Abs(a) * 0.5;
+    }
+
+    void TrackLoop()
+    {
+        var api = useDirectShow ? VideoCaptureAPIs.DSHOW : VideoCaptureAPIs.ANY;
+        using var cap = new VideoCapture(cameraIndex, api);
+        if (!cap.IsOpened()) { Debug.LogError($"[Tracker] Kamera {cameraIndex} acilamadi."); return; }
+        cap.Set(VideoCaptureProperties.FrameWidth, requestWidth);
+        cap.Set(VideoCaptureProperties.FrameHeight, requestHeight);
+        cap.Set(VideoCaptureProperties.AutoFocus, 0);
+
+        var dict = CvAruco.GetPredefinedDictionary(PredefinedDictionaryName.Dict4X4_50);
+        var prm = new DetectorParameters();   // eski surumlerde: DetectorParameters.Create()
+        prm.CornerRefinementMethod = CornerRefineMethod.Subpix;
+
+        using var frame = new Mat();
+        using var gray = new Mat();
+        using var rgba = new Mat();
+        CameraCalibData calib = null;
+        double[,] K = null;
+        double[] dist = null;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        int fpsCount = 0;
+        double[] rvec = new double[3], tvec = new double[3];
+
+        var obj = new List<Point3f>(16);
+        var img = new List<Point2f>(16);
+
+        // optik akis yedegi
+        using var prevGray = new Mat();
+        var prevObj = new List<Point3f>();
+        var prevImg = new List<Point2f>();
+        var flowObj = new List<Point3f>();
+        var flowImg = new List<Point2f>();
+        int flowFrames = 0;
+
+        while (running)
+        {
+            if (!cap.Read(frame) || frame.Empty()) { Thread.Sleep(1); continue; }
+            long stamp = DateTime.UtcNow.Ticks;
+
+            if (calib == null || calib.image_width != frame.Width || calib.image_height != frame.Height)
+            {
+                calib = Calib.ScaledTo(frame.Width, frame.Height);
+                K = calib.K;
+                dist = calib.dist;
+                Debug.Log($"[Tracker] Kamera karesi {frame.Width}x{frame.Height}");
+            }
+
+            Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
+            CvAruco.DetectMarkers(gray, dict, out Point2f[][] corners, out int[] ids, prm, out _);
+
+            obj.Clear(); img.Clear();
+            int found = 0;
+            bool latSeen = false;
+            int[] best = null;
+            if (ids != null)
+            {
+                // Kamera goruntusu takip edilen ekranda da gorunurse ayni ID'nin kucuk kopyalari
+                // olusur. Gercek marker her zaman kopyasindan buyuktur: ID basina en buyugunu al.
+                best = new int[markerCornersW.Length];
+                var bestArea = new double[markerCornersW.Length];
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    int id = ids[i];
+                    if (id == WindowModel.LatencyId) latSeen = true;
+                    if (id < 0 || id >= best.Length) continue;
+                    double area = QuadArea(corners[i]);
+                    if (area > bestArea[id]) { bestArea[id] = area; best[id] = i + 1; }
+                }
+                for (int id = 0; id < best.Length; id++)
+                {
+                    int i = best[id] - 1;
+                    if (i < 0) continue;
+                    found++;
+                    obj.AddRange(markerCornersW[id]);
+                    img.AddRange(corners[i]);
+                }
+            }
+
+            // Yedek: marker kacarsa (hareket bulanikligi) onceki karenin noktalarini optik akisla izle.
+            bool flow = false;
+            if (found < 4 && prevImg.Count >= MinPoints && flowFrames < MaxFlowFrames)
+            {
+                TrackFlow(prevGray, gray, prevObj, prevImg, flowObj, flowImg);
+                if (flowImg.Count > img.Count)
+                {
+                    obj.Clear(); obj.AddRange(flowObj);
+                    img.Clear(); img.AddRange(flowImg);
+                    flow = true;
+                }
+            }
+
+            bool valid = false;
+            float err = 0;
+            Vector3 eye = Vector3.zero;
+            double[,] Rm = null;
+            Point2f[] scrImg = null;
+
+            if (img.Count >= 4)
+            {
+                // IPPE = 6 (duzlemsel hedef icin). Distorsiyon PnP icinde koselere uygulanir
+                // (goruntunun tamami undistort edilmez).
+                Cv2.SolvePnP(obj, img, K, dist, ref rvec, ref tvec, false, (SolvePnPFlags)6);
+                // IPPE tek basina tam karsidan bakista ~2-3 cm hata verebiliyor (simulasyonda goruldu).
+                // IPPE sonucunu baslangic alip Levenberg-Marquardt ile iyilestir -> <2 mm.
+                Cv2.SolvePnP(obj, img, K, dist, ref rvec, ref tvec, true, SolvePnPFlags.Iterative);
+
+                Cv2.Rodrigues(rvec, out double[,] R, out _);
+                Rm = R;
+                // e = -R^T t : kamera merkezinin W'deki konumu
+                double ex = -(R[0, 0] * tvec[0] + R[1, 0] * tvec[1] + R[2, 0] * tvec[2]);
+                double ey = -(R[0, 1] * tvec[0] + R[1, 1] * tvec[1] + R[2, 1] * tvec[2]);
+                double ez = -(R[0, 2] * tvec[0] + R[1, 2] * tvec[1] + R[2, 2] * tvec[2]);
+                eye = new Vector3((float)ex, (float)ey, (float)ez);
+
+                // PnP iki-katli belirsizlik: goz ekranin ONUNDE olmali (e_z > 0)
+                valid = ez > 0;
+
+                Cv2.ProjectPoints(obj, rvec, tvec, K, dist, out Point2f[] proj, out _);
+                double sum = 0;
+                for (int i = 0; i < proj.Length; i++)
+                {
+                    double dx = proj[i].X - img[i].X, dy = proj[i].Y - img[i].Y;
+                    sum += Math.Sqrt(dx * dx + dy * dy);
+                }
+                err = (float)(sum / proj.Length);
+                if (img.Count < MinPoints) valid = false;
+                if (err > (flow ? 3f : 6f)) valid = false;     // tutarsiz poz: hic kullanma
+
+                Cv2.ProjectPoints(screenCornersW, rvec, tvec, K, dist, out scrImg, out _);
+            }
+
+            float cornerErr = -1;
+            if (recording && valid && !flow && best != null)
+                cornerErr = HoldOutCornerError(corners, best, fishTank ? WindowModel.TagFirst : 0, K, dist, rvec, tvec);
+
+            // Fish-tank'te poz, goruntu donusumu beklenmeden hemen yayinlanir (birkac ms kazandirir).
+            if (fishTank && valid)
+                lock (lockObj)
+                {
+                    earlyPose = new Pose { valid = true, R = Rm, t = (double[])tvec.Clone(), eye = eye, ticks = stamp,
+                                           points = img.Count, flow = flow, err = err, cornerErr = cornerErr };
+                    earlyPending = true;
+                }
+
+            // Sonraki kare icin izlenecek noktalar
+            flowFrames = flow ? flowFrames + 1 : 0;
+            prevObj.Clear(); prevImg.Clear();
+            if (valid) { prevObj.AddRange(obj); prevImg.AddRange(img); }
+            gray.CopyTo(prevGray);
+
+            // ---- debug cizim ----
+            bool dbg = drawDebug;
+            if (dbg && ids != null && ids.Length > 0) CvAruco.DrawDetectedMarkers(frame, corners, ids);
+            if (dbg && valid && scrImg != null)
+            {
+                for (int i = 0; i < 4; i++)
+                    {
+                    var a = scrImg[i]; var b = scrImg[(i + 1) % 4];
+                    Cv2.Line(frame, new Point((int)a.X, (int)a.Y), new Point((int)b.X, (int)b.Y), new Scalar(0, 255, 255), 2);
+                }
+            }
+            string txt = valid
+                ? $"eye W = ({eye.x:F0}, {eye.y:F0}, {eye.z:F0}) mm  |e|={eye.magnitude:F0}  err={err:F2}px"
+                : (found > 0 ? "POSE INVALID (e_z<0)" : "NO MARKERS");
+            if (dbg) Cv2.PutText(frame, txt, new Point(15, 35), HersheyFonts.HersheySimplex, 0.8,
+                        valid ? new Scalar(0, 255, 0) : new Scalar(0, 0, 255), 2);
+
+            // Unity dokusu icin RGBA + dikey cevirme
+            Cv2.CvtColor(frame, rgba, ColorConversionCodes.BGR2RGBA);
+            Cv2.Flip(rgba, rgba, FlipMode.X);
+            int len = rgba.Width * rgba.Height * 4;
+
+            lock (lockObj)
+            {
+                if (frameBuffer == null || frameBuffer.Length != len) frameBuffer = new byte[len];
+                Marshal.Copy(rgba.Data, frameBuffer, 0, len);
+                frameW = rgba.Width; frameH = rgba.Height;
+                newFrame = true;
+
+                markersFound = found;
+                poseValid = valid;
+                pose = new Pose { valid = valid, R = Rm, t = (double[])tvec.Clone(), eye = eye, ticks = stamp,
+                                  points = img.Count, flow = flow, err = err,
+                                  cornerErr = cornerErr, latencySeen = latSeen };
+                if (valid)
+                {
+                    eyeW = eye;
+                    reprojErrorPx = err;
+                    Rvec = (double[])rvec.Clone();
+                    Tvec = (double[])tvec.Clone();
+                    ScreenCornersImg = scrImg;
+                    FrameTimestampTicks = stamp;
+                }
+            }
+
+            fpsCount++;
+            if (sw.ElapsedMilliseconds >= 1000)
+            {
+                trackerFps = fpsCount * 1000f / sw.ElapsedMilliseconds;
+                fpsCount = 0; sw.Restart();
+            }
+        }
+    }
+
+    void Update()
+    {
+        if (fishTank)
+        {
+            Pose q = default;
+            bool has;
+            lock (lockObj) { has = earlyPending; if (has) { q = earlyPose; earlyPending = false; } }
+            if (has) view.OnPose(q);
+        }
+
+        Pose p;
+        float err;
+        lock (lockObj)
+        {
+            if (!newFrame) return;
+            if (CameraTexture == null || CameraTexture.width != frameW || CameraTexture.height != frameH)
+                CameraTexture = new Texture2D(frameW, frameH, TextureFormat.RGBA32, false);
+            CameraTexture.LoadRawTextureData(frameBuffer);
+            newFrame = false;
+            p = pose;                 // kare ile poz birlikte alinir: ikisi hep ayni ana aittir
+            err = reprojErrorPx;
+        }
+        CameraTexture.Apply(false);
+        meter.OnFrame(p.latencySeen);
+        view.OnFrame(CameraTexture, p, Calib);
+        latencyMs = Mathf.Lerp(latencyMs, (DateTime.UtcNow.Ticks - p.ticks) / 1e4f, 0.1f);
+
+        if (csv != null && p.valid)
+        {
+            Vector3 f = view.EyeFiltered;
+            csv.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{0:F4},{1:F3},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F2},{9},{10},{11:F3},{12}",
+                p.ticks / 1e7 % 86400, p.eye.x, p.eye.y, p.eye.z, f.x, f.y, f.z, err, latencyMs, p.points, p.flow ? 1 : 0,
+                p.cornerErr, fishTank ? 1 : 0));
+        }
+    }
+
+    /// Proje klasorundeki Measurements/ (exe: Builds/ScreenAsWindow_Data icinden iki yukari)
+    public static string MeasurementDir()
+    {
+        string dir = Path.GetFullPath(Path.Combine(Application.dataPath, Application.isEditor ? ".." : "../..", "Measurements"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    void ToggleRecording()
+    {
+        if (csv == null)
+        {
+            string path = Path.Combine(MeasurementDir(), $"eye_log_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+            csv = new StreamWriter(path);
+            csv.WriteLine("t,ex,ey,ez,fx,fy,fz,reproj_px,process_ms,points,flow,corner_err_px,fishtank");
+            recording = true;
+            Debug.Log($"[Tracker] Kayit basladi: {path}");
+        }
+        else
+        {
+            csv.Close(); csv = null; recording = false;
+            Debug.Log("[Tracker] Kayit durdu.");
+        }
+    }
+
+    void OnGUI()
+    {
+        if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.R) ToggleRecording();
+        if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.L) meter.Begin();
+        // Fish-tank'te manzarayi kapatmamak icin yazi yalniz D, kayit ya da olcum sirasinda cikar.
+        if (fishTank && !drawDebug && csv == null && !meter.Running && Time.time > view.HintUntil) return;
+
+        // Tek satir: marker siralarinin arasindaki bos seride sigar, marker'lari kapatmaz.
+        var style = new GUIStyle(GUI.skin.label) { fontSize = 18 };
+        bool paper = win.MarkerCount > 4 && !fishTank;
+        style.normal.textColor = poseValid ? (paper ? new Color(0f, 0.35f, 0f) : Color.green) : Color.red;
+        string pos = poseValid ? $"eye = ({eyeW.x:F0}, {eyeW.y:F0}, {eyeW.z:F0}) mm   reproj {reprojErrorPx:F2} px" : "pose yok";
+        int total = fishTank ? WindowModel.TagCount : win.MarkerCount;
+        GUI.Label(new UnityEngine.Rect(400, paper ? 347 : 240, 1300, 28),
+            $"marker {markersFound}/{total}   {trackerFps:F0} fps   {pos}   islem {latencyMs:F0} ms   filtre {(view.useFilter ? "acik" : "kapali")}" +
+            (fishTank ? $"   ongoru {view.leadMs:F0} ms" : "") + (csv != null ? "   ● KAYIT" : ""), style);
+        if (meter.Result != "")
+            GUI.Label(new UnityEngine.Rect(400, paper ? 707 : 268, 1300, 28), meter.Result, style);
+    }
+
+    void OnDestroy()
+    {
+        running = false;
+        worker?.Join(500);
+        csv?.Close();
+    }
+}
