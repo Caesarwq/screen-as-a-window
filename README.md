@@ -122,7 +122,7 @@ Measured with a 17.3" 1920×1080 screen and a 1280×720, 30 fps phone camera. Th
 | Measure | Value |
 |---|---|
 | Calibration RMS error | 0.223 px (93 views) |
-| Repeated calibration, next day | 0.221 px (64 views), focal length within 0.1% |
+| Three repeated calibrations, next day | 0.219–0.259 px (50–64 views), focal length within 0.3% |
 | Frame rate | 30.0 fps (limited by the camera) |
 | End-to-end latency | 158 ms median (139–179 ms, 40 samples) |
 | Pose reprojection error | 0.64 px median |
