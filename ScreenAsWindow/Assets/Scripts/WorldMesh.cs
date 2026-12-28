@@ -1,6 +1,6 @@
-// Sanal dunyayi kodla kuran mesh ureteci. Butun girdiler W cercevesinde ve mm: z < 0 ekranin arkasi.
-// Unity sol elli oldugu icin z burada, tek yerde ters cevrilir.
-// Renk alfa kanali: 1 = isik alir, 0 = kendi rengiyle cizilir (ates, golge, gokyuzu).
+// Mesh builder that creates the virtual world in code. All inputs are in the W frame, in mm: z < 0 is behind the screen.
+// Unity is left-handed, so z is flipped here, in one place.
+// Colour alpha channel: 1 = lit, 0 = drawn in its own colour (fire, shadow, sky).
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -12,14 +12,14 @@ public class WorldMesh
     readonly List<Color> c = new List<Color>();
     readonly List<int> tri = new List<int>();
 
-    // Yerel cerceve: Frame() ile kurulan konum + donus, sonraki sekillere uygulanir.
+    // Local frame: the position + rotation set with Frame() applies to the shapes that follow.
     float ox, oy, oz;
     float[] m = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
 
     public static Vector3 ToUnity(float x, float y, float z) => new Vector3(x, y, -z);
     public void Clear() { v.Clear(); n.Clear(); c.Clear(); tri.Clear(); Frame(0, 0, 0); }
 
-    /// Acilar derece. Sira: once roll (z), sonra pitch (x), sonra yaw (y).
+    /// Angles in degrees. Order: roll (z) first, then pitch (x), then yaw (y).
     public void Frame(float x, float y, float z, float yaw = 0, float pitch = 0, float roll = 0)
     {
         ox = x; oy = y; oz = z;
@@ -44,7 +44,7 @@ public class WorldMesh
     static readonly float[,] FaceN = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     readonly float[] lo = new float[3], hi = new float[3], p = new float[3];
 
-    /// Yerel eksenlere paralel kutu, iki uc noktasiyla.
+    /// Box parallel to the local axes, given by two end points.
     public void Box(float x0, float y0, float z0, float x1, float y1, float z1, Color col)
     {
         lo[0] = x0; lo[1] = y0; lo[2] = z0; hi[0] = x1; hi[1] = y1; hi[2] = z1;
@@ -64,14 +64,14 @@ public class WorldMesh
 
     void Quad(int s) { tri.Add(s); tri.Add(s + 1); tri.Add(s + 2); tri.Add(s); tri.Add(s + 2); tri.Add(s + 3); }
 
-    /// Iki nokta arasinda, uclari farkli kalinlikta kare kesitli cubuk (dal, kol, tel, direk).
+    /// Square bar between two points, with a different thickness at each end (branch, arm, wire, pole).
     public void Beam(float x0, float y0, float z0, float x1, float y1, float z1, float w0, float w1, Color col)
     {
         float dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
         float L = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
         if (L < 1e-4f) return;
         dx /= L; dy /= L; dz /= L;
-        // cubuga dik iki eksen
+        // two axes perpendicular to the bar
         float ax = Math.Abs(dy) > 0.9f ? 1 : 0, ay = 1 - ax;
         float ux = ay * dz, uy = -ax * dz, uz = ax * dy - ay * dx;
         float ul = (float)Math.Sqrt(ux * ux + uy * uy + uz * uz); ux /= ul; uy /= ul; uz /= ul;
@@ -99,7 +99,7 @@ public class WorldMesh
         tri.Add(s); tri.Add(s + 1); tri.Add(s + 2);
     }
 
-    /// Gokyuzu ucgeni: rengi yukseklik acisina gore degisir (ufukta puslu, tepede koyu).
+    /// Sky triangle: its colour depends on the elevation angle (hazy at the horizon, dark at the top).
     public void SkyTri(float[,] q)
     {
         int s = v.Count;
@@ -114,7 +114,7 @@ public class WorldMesh
         tri.Add(s); tri.Add(s + 1); tri.Add(s + 2);
     }
 
-    /// Yerel x (axisX) ya da y ekseni boyunca silindir.
+    /// Cylinder along the local x (axisX) or y axis.
     public void Cylinder(float x, float y, float z, float r, float len, bool axisX, Color side, Color cap, int seg = 14)
     {
         for (int i = 0; i < seg; i++)
@@ -158,8 +158,8 @@ public class WorldMesh
         }
     }
 
-    /// Simdiye kadarki geometriyi gunes yonunde yere izdusurup koyu, duz golge olarak ekler.
-    /// (lx, ly, lz): W'de yerden gunese dogru yon.
+    /// Projects the geometry so far onto the ground along the sun direction and adds it as a dark, flat shadow.
+    /// (lx, ly, lz): direction in W from the ground to the sun.
     public void AddGroundShadows(float groundY, float lx, float ly, float lz, Color col)
     {
         int count = tri.Count;
@@ -198,15 +198,15 @@ public class WorldMesh
         return go;
     }
 
-    /// Kalibrasyon sahnesi: 1 m'lik tel tunel, zemin izgarasi, 10 cm / 50 cm / 2 m'de nesneler.
+    /// Calibration scene: 1 m wire tunnel, floor grid, objects at 10 cm / 50 cm / 2 m.
     public static GameObject CalibrationScene(float w, float h, Material mat)
     {
         var s = new WorldMesh();
         float X = w / 2, Y = h / 2;
-        const float T = 3f;                          // cubuk kalinligi (mm)
+        const float T = 3f;                          // bar thickness (mm)
         var front = new Color(1f, 0.85f, 0.1f);
 
-        // Halkalar: dis yuzleri ekran kenarlariyla cakisir; ilki tam z = 0'da.
+        // Rings: their outer faces match the screen edges; the first one is exactly at z = 0.
         for (int i = 0; i <= 10; i++)
         {
             float z = -100f * i;
@@ -216,20 +216,20 @@ public class WorldMesh
             s.Box(-X, -Y, z - T, -X + T, Y, z, col);
             s.Box(X - T, -Y, z - T, X, Y, z, col);
         }
-        // Derinlige giden 4 kose cubugu
+        // 4 corner bars running into the depth
         for (int i = 0; i < 4; i++)
         {
             float x = i % 2 == 0 ? -X : X - T, y = i < 2 ? -Y : Y - T;
             s.Box(x, y, -1000, x + T, y + T, 0, front);
         }
 
-        // Zemin izgarasi: 10 cm aralik, 3 m derinlik
+        // Floor grid: 10 cm spacing, 3 m deep
         float g = -Y - 1f;
         var grid = new Color(0.35f, 0.4f, 0.45f);
         for (int i = -15; i <= 15; i++) s.Box(i * 100 - 1, g - 1, -3000, i * 100 + 1, g, 0, grid);
         for (int i = 0; i <= 30; i++) s.Box(-1500, g - 1, -100 * i - 1, 1500, g, -100 * i + 1, grid);
 
-        // Bilinen derinlikteki nesneler (on yuz / merkez tam o derinlikte)
+        // Objects at known depths (front face / centre exactly at that depth)
         s.Box(-110, -Y, -140, -70, -Y + 40, -100, new Color(0.95f, 0.3f, 0.25f));       // 10 cm
         s.Sphere(60, -Y + 50, -500, 50, new Color(0.3f, 0.85f, 0.4f));                  // 50 cm
         s.Box(-350, -Y, -2150, -200, -Y + 600, -2000, new Color(0.7f, 0.5f, 0.95f));    // 2 m

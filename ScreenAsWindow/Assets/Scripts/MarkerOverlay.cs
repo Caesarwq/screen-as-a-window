@@ -1,17 +1,17 @@
-// CSE462 - Adim 2: Ekranin 4 kosesinde ArUco marker'lari ve ortada kamera goruntusunu gosterir.
-// Bos bir GameObject'e WindowModel ile birlikte ekle. Canvas'i kendisi kurar.
-// ONEMLI: Marker'larin mm konumu ancak uygulama TAM EKRAN ve 1920x1080'de calisirsa dogrudur
-// -> testleri Build & Run ile yap (Editor Game penceresi fiziksel piksele denk gelmez).
+// CSE462 - Step 2: Shows ArUco markers at the 4 screen corners and the camera image in the middle.
+// Add it to an empty GameObject together with WindowModel. It builds the Canvas itself.
+// IMPORTANT: the marker positions in mm are right only if the app runs FULL SCREEN at 1920x1080
+// -> test with Build & Run (the Editor Game window does not map to physical pixels).
 using UnityEngine;
 using UnityEngine.UI;
 
 [RequireComponent(typeof(WindowModel))]
 public class MarkerOverlay : MonoBehaviour
 {
-    [Tooltip("Ortadaki goruntu alani (kamera / composite cikti). x,y sol-ust piksel; genislik, yukseklik")]
+    [Tooltip("Image area in the middle (camera / composited output). x,y top left pixel; width, height")]
     public RectInt videoRectPx = new RectInt(360, 202, 1200, 675);
 
-    [Tooltip("2. ekran bagliysa kamera goruntusunu orada goster (marker'lar ana ekranda kalir)")]
+    [Tooltip("If a second display is connected, show the camera image there (the markers stay on the main screen)")]
     public bool useSecondDisplay = true;
 
     public RawImage VideoView { get; private set; }
@@ -26,9 +26,9 @@ public class MarkerOverlay : MonoBehaviour
         BuildCanvas();
     }
 
-    const int Rim = 14;      // ekranin en disinda koyu birakilan serit (piksel)
+    const int Rim = 14;      // strip left dark at the very edge of the screen (pixels)
 
-    /// Bonus modu: pencere goruntusu dogrudan bu ekranda, ustunde kucuk takip etiketleriyle.
+    /// Bonus mode: the window image is on this screen itself, with small tracking tags on top.
     public void SetFishTank(bool on, Texture view)
     {
         tankView.texture = view;
@@ -63,14 +63,14 @@ public class MarkerOverlay : MonoBehaviour
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
         scaler.scaleFactor = 1f;
 
-        // Arka plan koyu: en distaki serit gorunur, pencere kenarindan beyaz sizmaz.
+        // Dark background: the outermost strip shows, so no white leaks in at the window edge.
         AddRect(canvasGo.transform, "Background", 0, 0, win.resX, win.resY, null, new Color(0.03f, 0.03f, 0.03f));
 
         if (useSecondDisplay && Display.displays.Length > 1)
         {
-            // Ekranin tamami marker'lara kalir: bir kismi gorunmese de takip surer.
+            // The markers get the whole screen: tracking goes on even if some of them are out of view.
             AddRect(canvasGo.transform, "MarkerPaper", Rim, Rim, win.resX - 2 * Rim, win.resY - 2 * Rim, null, WindowModel.White);
-            // Kamera goruntusu 2. ekranda, 16:9 oranini koruyarak
+            // Camera image on the second display, keeping its 16:9 ratio
             Display.displays[1].Activate();
             var outGo = new GameObject("OutputCanvas");
             var outCanvas = outGo.AddComponent<Canvas>();
@@ -91,7 +91,7 @@ public class MarkerOverlay : MonoBehaviour
         }
         else
         {
-            // Tek ekran: goruntu ortada, marker'lar yalniz koselerde
+            // Single display: image in the middle, markers only at the corners
             win.MarkerCount = 4;
             VideoView = AddRect(canvasGo.transform, "VideoView", videoRectPx.x, videoRectPx.y,
                                 videoRectPx.width, videoRectPx.height, null, Color.white);
@@ -103,7 +103,7 @@ public class MarkerOverlay : MonoBehaviour
             AddMarker(canvasGo.transform, id, p.x, p.y, win.MarkerSidePx, win.QuietPx);
         }
 
-        // Fish-tank katmani (T tusu)
+        // Fish-tank layer (T key)
         var tank = Group(canvasGo.transform, "FishTank");
         tankView = AddRect(tank, "WindowView", 0, 0, win.resX, win.resY, null, Color.white);
         for (int id = WindowModel.TagFirst; id < WindowModel.TrackedIds; id++)
@@ -114,14 +114,14 @@ public class MarkerOverlay : MonoBehaviour
         tankGroup = tank.gameObject;
         tankGroup.SetActive(false);
 
-        // Gecikme olcumunde yanip sonen marker, ekranin ortasinda
+        // Blinking marker for the latency measurement, in the middle of the screen
         var lat = Group(canvasGo.transform, "Latency");
         AddMarker(lat, WindowModel.LatencyId, win.resX / 2 - 120, win.resY / 2 - 120, 240, 40);
         latencyBox = lat.gameObject;
         latencyBox.SetActive(false);
     }
 
-    // Piksel koordinatlari (sol-ust orijin, y asagi) ile RawImage yerlestir
+    // Places a RawImage by pixel coordinates (origin top left, y down)
     static RawImage AddRect(Transform parent, string name, int x, int y, int w, int h, Texture tex, Color col)
     {
         var go = new GameObject(name);
@@ -130,7 +130,7 @@ public class MarkerOverlay : MonoBehaviour
         img.texture = tex;
         img.color = col;
         var rt = img.rectTransform;
-        rt.anchorMin = rt.anchorMax = new Vector2(0, 1);   // sol-ust
+        rt.anchorMin = rt.anchorMax = new Vector2(0, 1);   // top left
         rt.pivot = new Vector2(0, 1);
         rt.anchoredPosition = new Vector2(x, -y);
         rt.sizeDelta = new Vector2(w, h);
@@ -142,11 +142,11 @@ public class MarkerOverlay : MonoBehaviour
         if (Screen.width != win.resX || Screen.height != win.resY)
         {
             if (Time.frameCount % 120 == 0)
-                Debug.LogWarning($"[MarkerOverlay] Ekran {Screen.width}x{Screen.height}, beklenen {win.resX}x{win.resY}. Marker mm konumlari YANLIS olur (Build & Run ile tam ekran calistir).");
+                Debug.LogWarning($"[MarkerOverlay] Screen is {Screen.width}x{Screen.height}, expected {win.resX}x{win.resY}. Marker positions in mm will be WRONG (run full screen with Build & Run).");
         }
     }
 
-    // Klavye IMGUI olaylariyla okunur: eski/yeni Input System ayarindan bagimsiz calisir.
+    // Keys are read through IMGUI events: works with either the old or the new Input System setting.
     void OnGUI()
     {
         var e = Event.current;

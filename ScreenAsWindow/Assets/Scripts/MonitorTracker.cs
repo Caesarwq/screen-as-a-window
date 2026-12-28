@@ -1,7 +1,7 @@
-// CSE462 - Adim 3 + 4: Monitor tespiti, poz (PnP) ve goz konumu.
-// Arka plan thread'inde: kamera karesi -> ArUco tespiti -> solvePnP (IPPE) -> e = -R^T t (W, mm).
-// Ana thread: kamera goruntusunu (debug cizimleriyle) VideoView'a basar, degerleri ekrana yazar.
-// R tusu: ham ve filtreli goz konumunu CSV'ye kaydetmeyi baslat/durdur (jitter olcumu icin).
+// CSE462 - Steps 3 + 4: Monitor detection, pose (PnP) and eye position.
+// On a background thread: camera frame -> ArUco detection -> solvePnP (IPPE) -> e = -R^T t (W, mm).
+// Main thread: puts the camera image (with debug drawings) on VideoView and prints the values.
+// R key: start/stop recording the raw and filtered eye position to CSV (for the jitter measurement).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -14,45 +14,45 @@ using UnityEngine;
 [RequireComponent(typeof(WindowModel), typeof(MarkerOverlay))]
 public class MonitorTracker : MonoBehaviour
 {
-    [Header("Kamera")]
-    [Tooltip("Telefon uygulamasinin (Iriun/DroidCam) sanal kamera indeksi. Calismazsa 0,1,2 dene.")]
+    [Header("Camera")]
+    [Tooltip("Virtual camera index of the phone app (Iriun/DroidCam). If it does not work, try 0, 1, 2.")]
     public int cameraIndex = 1;
     public int requestWidth = 1280;
     public int requestHeight = 720;
     public bool useDirectShow = true;
 
-    [Header("Durum (salt okunur)")]
+    [Header("Status (read only)")]
     public bool poseValid;
-    public Vector3 eyeW;               // goz (kamera merkezi) W'de, mm
-    public float reprojErrorPx;        // marker koselerinin ortalama yeniden izdusum hatasi
+    public Vector3 eyeW;               // eye (camera centre) in W, mm
+    public float reprojErrorPx;        // mean reprojection error of the marker corners
     public int markersFound;
     public float trackerFps;
 
-    [Tooltip("Marker ve ekran cizgilerini kamera goruntusune ciz (D tusu)")]
+    [Tooltip("Draw the marker and screen outlines on the camera image (D key)")]
     public volatile bool drawDebug = false;
 
-    /// Bir kareye ait poz. R, t: W -> kamera. eye: goz, W'de mm.
+    /// Pose of one frame. R, t: W -> camera. eye: the eye in W, mm.
     public struct Pose
     {
         public bool valid;
         public double[,] R;
         public double[] t;
         public Vector3 eye;
-        public long ticks;       // karenin alindigi an
-        public int points;       // PnP'de kullanilan nokta sayisi
-        public bool flow;        // marker yerine optik akisla bulundu
-        public float err;        // yeniden izdusum hatasi (px)
-        public float cornerErr;  // ekran kosesi kontrolu (px), olculmediyse -1
-        public bool latencySeen; // gecikme marker'i bu karede goruldu
+        public long ticks;       // when the frame was captured
+        public int points;       // number of points used in PnP
+        public bool flow;        // found with optical flow instead of markers
+        public float err;        // reprojection error (px)
+        public float cornerErr;  // screen corner check (px), -1 if not measured
+        public bool latencySeen; // the latency marker was seen in this frame
     }
 
-    // Diger script'ler icin
+    // For the other scripts
     public double[] Rvec { get; private set; } = new double[3];
     public double[] Tvec { get; private set; } = new double[3];
-    public Point2f[] ScreenCornersImg { get; private set; } = new Point2f[4]; // sol-ust, sag-ust, sag-alt, sol-alt
+    public Point2f[] ScreenCornersImg { get; private set; } = new Point2f[4]; // top left, top right, bottom right, bottom left
     public CameraCalibData Calib { get; private set; }
     public Texture2D CameraTexture { get; private set; }
-    public long FrameTimestampTicks { get; private set; }  // gecikme olcumu icin
+    public long FrameTimestampTicks { get; private set; }  // for the latency measurement
 
     WindowModel win;
     MarkerOverlay overlay;
@@ -60,7 +60,7 @@ public class MonitorTracker : MonoBehaviour
     volatile bool running;
     readonly object lockObj = new object();
 
-    // thread -> ana thread paylasilan veri
+    // data shared from the thread to the main thread
     byte[] frameBuffer;
     int frameW, frameH;
     bool newFrame;
@@ -75,7 +75,7 @@ public class MonitorTracker : MonoBehaviour
     WindowRenderer view;
     float latencyMs;
 
-    // CSV kayit
+    // CSV recording
     StreamWriter csv;
 
     void Start()
@@ -98,12 +98,12 @@ public class MonitorTracker : MonoBehaviour
         worker.Start();
     }
 
-    // Olcum (18 marker, hizli hareket): 1 marker'la goz 8-14 cm, 2 marker'la 4-6 cm sapiyor;
-    // ayni karelerde optik akis ~1 cm. Bu yuzden en az 3 marker'lik nokta istenir.
+    // Measured (18 markers, fast motion): with 1 marker the eye is off by 8-14 cm, with 2 markers by 4-6 cm;
+    // optical flow is off by ~1 cm on the same frames. So the points of at least 3 markers are required.
     const int MinPoints = 12;
-    const int MaxFlowFrames = 15;     // akis hatasi birikir; en fazla ~0.5 sn marker'siz devam et
+    const int MaxFlowFrames = 15;     // flow error accumulates; go on without markers for at most ~0.5 s
 
-    /// Noktalari onceki kareden bu kareye izler; geri izlemede ayni yere donmeyenleri atar.
+    /// Tracks points from the previous frame into this one; drops those that do not return to the same place when tracked back.
     static void TrackFlow(Mat prev, Mat cur, List<Point3f> pObj, List<Point2f> pImg,
                           List<Point3f> outObj, List<Point2f> outImg)
     {
@@ -123,8 +123,8 @@ public class MonitorTracker : MonoBehaviour
         }
     }
 
-    /// Geometrik tutarlilik kontrolu: kosedeki marker PnP'ye KATILMADAN poz bulunur, sonra o marker'in
-    /// ekran kosesine en yakin noktasi (kenardan ~1 cm) izdusurulup goruntude bulunan yeriyle karsilastirilir.
+    /// Geometric consistency check: the pose is found WITHOUT the corner marker, then that marker's point
+    /// nearest to the screen corner (~1 cm from the edge) is projected and compared with where it is in the image.
     float HoldOutCornerError(Point2f[][] corners, int[] best, int first, double[,] K, double[] dist, double[] rv, double[] tv)
     {
         double sum = 0; int n = 0;
@@ -161,13 +161,13 @@ public class MonitorTracker : MonoBehaviour
     {
         var api = useDirectShow ? VideoCaptureAPIs.DSHOW : VideoCaptureAPIs.ANY;
         using var cap = new VideoCapture(cameraIndex, api);
-        if (!cap.IsOpened()) { Debug.LogError($"[Tracker] Kamera {cameraIndex} acilamadi."); return; }
+        if (!cap.IsOpened()) { Debug.LogError($"[Tracker] Could not open camera {cameraIndex}."); return; }
         cap.Set(VideoCaptureProperties.FrameWidth, requestWidth);
         cap.Set(VideoCaptureProperties.FrameHeight, requestHeight);
         cap.Set(VideoCaptureProperties.AutoFocus, 0);
 
         var dict = CvAruco.GetPredefinedDictionary(PredefinedDictionaryName.Dict4X4_50);
-        var prm = new DetectorParameters();   // eski surumlerde: DetectorParameters.Create()
+        var prm = new DetectorParameters();   // in older versions: DetectorParameters.Create()
         prm.CornerRefinementMethod = CornerRefineMethod.Subpix;
 
         using var frame = new Mat();
@@ -183,7 +183,7 @@ public class MonitorTracker : MonoBehaviour
         var obj = new List<Point3f>(16);
         var img = new List<Point2f>(16);
 
-        // optik akis yedegi
+        // optical flow fallback
         using var prevGray = new Mat();
         var prevObj = new List<Point3f>();
         var prevImg = new List<Point2f>();
@@ -201,7 +201,7 @@ public class MonitorTracker : MonoBehaviour
                 calib = Calib.ScaledTo(frame.Width, frame.Height);
                 K = calib.K;
                 dist = calib.dist;
-                Debug.Log($"[Tracker] Kamera karesi {frame.Width}x{frame.Height}");
+                Debug.Log($"[Tracker] Camera frame {frame.Width}x{frame.Height}");
             }
 
             Cv2.CvtColor(frame, gray, ColorConversionCodes.BGR2GRAY);
@@ -213,8 +213,8 @@ public class MonitorTracker : MonoBehaviour
             int[] best = null;
             if (ids != null)
             {
-                // Kamera goruntusu takip edilen ekranda da gorunurse ayni ID'nin kucuk kopyalari
-                // olusur. Gercek marker her zaman kopyasindan buyuktur: ID basina en buyugunu al.
+                // If the camera image is also visible on the tracked screen, small copies of the same ID
+                // appear. The real marker is always larger than its copy: keep the largest one per ID.
                 best = new int[markerCornersW.Length];
                 var bestArea = new double[markerCornersW.Length];
                 for (int i = 0; i < ids.Length; i++)
@@ -235,7 +235,7 @@ public class MonitorTracker : MonoBehaviour
                 }
             }
 
-            // Yedek: marker kacarsa (hareket bulanikligi) onceki karenin noktalarini optik akisla izle.
+            // Fallback: if the markers are lost (motion blur), track the points of the previous frame with optical flow.
             bool flow = false;
             if (found < 4 && prevImg.Count >= MinPoints && flowFrames < MaxFlowFrames)
             {
@@ -256,22 +256,22 @@ public class MonitorTracker : MonoBehaviour
 
             if (img.Count >= 4)
             {
-                // IPPE = 6 (duzlemsel hedef icin). Distorsiyon PnP icinde koselere uygulanir
-                // (goruntunun tamami undistort edilmez).
+                // IPPE = 6 (for a planar target). Distortion is applied to the corners inside PnP
+                // (the whole image is not undistorted).
                 Cv2.SolvePnP(obj, img, K, dist, ref rvec, ref tvec, false, (SolvePnPFlags)6);
-                // IPPE tek basina tam karsidan bakista ~2-3 cm hata verebiliyor (simulasyonda goruldu).
-                // IPPE sonucunu baslangic alip Levenberg-Marquardt ile iyilestir -> <2 mm.
+                // IPPE alone can be off by ~2-3 cm when viewed straight on (seen in simulation).
+                // Refine it with Levenberg-Marquardt, starting from the IPPE result -> <2 mm.
                 Cv2.SolvePnP(obj, img, K, dist, ref rvec, ref tvec, true, SolvePnPFlags.Iterative);
 
                 Cv2.Rodrigues(rvec, out double[,] R, out _);
                 Rm = R;
-                // e = -R^T t : kamera merkezinin W'deki konumu
+                // e = -R^T t : position of the camera centre in W
                 double ex = -(R[0, 0] * tvec[0] + R[1, 0] * tvec[1] + R[2, 0] * tvec[2]);
                 double ey = -(R[0, 1] * tvec[0] + R[1, 1] * tvec[1] + R[2, 1] * tvec[2]);
                 double ez = -(R[0, 2] * tvec[0] + R[1, 2] * tvec[1] + R[2, 2] * tvec[2]);
                 eye = new Vector3((float)ex, (float)ey, (float)ez);
 
-                // PnP iki-katli belirsizlik: goz ekranin ONUNDE olmali (e_z > 0)
+                // Two-fold PnP ambiguity: the eye must be IN FRONT of the screen (e_z > 0)
                 valid = ez > 0;
 
                 Cv2.ProjectPoints(obj, rvec, tvec, K, dist, out Point2f[] proj, out _);
@@ -283,7 +283,7 @@ public class MonitorTracker : MonoBehaviour
                 }
                 err = (float)(sum / proj.Length);
                 if (img.Count < MinPoints) valid = false;
-                if (err > (flow ? 3f : 6f)) valid = false;     // tutarsiz poz: hic kullanma
+                if (err > (flow ? 3f : 6f)) valid = false;     // inconsistent pose: do not use it at all
 
                 Cv2.ProjectPoints(screenCornersW, rvec, tvec, K, dist, out scrImg, out _);
             }
@@ -292,7 +292,7 @@ public class MonitorTracker : MonoBehaviour
             if (recording && valid && !flow && best != null)
                 cornerErr = HoldOutCornerError(corners, best, fishTank ? WindowModel.TagFirst : 0, K, dist, rvec, tvec);
 
-            // Fish-tank'te poz, goruntu donusumu beklenmeden hemen yayinlanir (birkac ms kazandirir).
+            // In fish-tank mode the pose is published at once, before the image conversion (saves a few ms).
             if (fishTank && valid)
                 lock (lockObj)
                 {
@@ -301,13 +301,13 @@ public class MonitorTracker : MonoBehaviour
                     earlyPending = true;
                 }
 
-            // Sonraki kare icin izlenecek noktalar
+            // Points to track in the next frame
             flowFrames = flow ? flowFrames + 1 : 0;
             prevObj.Clear(); prevImg.Clear();
             if (valid) { prevObj.AddRange(obj); prevImg.AddRange(img); }
             gray.CopyTo(prevGray);
 
-            // ---- debug cizim ----
+            // ---- debug drawing ----
             bool dbg = drawDebug;
             if (dbg && ids != null && ids.Length > 0) CvAruco.DrawDetectedMarkers(frame, corners, ids);
             if (dbg && valid && scrImg != null)
@@ -324,7 +324,7 @@ public class MonitorTracker : MonoBehaviour
             if (dbg) Cv2.PutText(frame, txt, new Point(15, 35), HersheyFonts.HersheySimplex, 0.8,
                         valid ? new Scalar(0, 255, 0) : new Scalar(0, 0, 255), 2);
 
-            // Unity dokusu icin RGBA + dikey cevirme
+            // RGBA + vertical flip for the Unity texture
             Cv2.CvtColor(frame, rgba, ColorConversionCodes.BGR2RGBA);
             Cv2.Flip(rgba, rgba, FlipMode.X);
             int len = rgba.Width * rgba.Height * 4;
@@ -380,7 +380,7 @@ public class MonitorTracker : MonoBehaviour
                 CameraTexture = new Texture2D(frameW, frameH, TextureFormat.RGBA32, false);
             CameraTexture.LoadRawTextureData(frameBuffer);
             newFrame = false;
-            p = pose;                 // kare ile poz birlikte alinir: ikisi hep ayni ana aittir
+            p = pose;                 // the frame and its pose are taken together, so both always belong to the same moment
             err = reprojErrorPx;
         }
         CameraTexture.Apply(false);
@@ -398,7 +398,7 @@ public class MonitorTracker : MonoBehaviour
         }
     }
 
-    /// Proje klasorundeki Measurements/ (exe: Builds/ScreenAsWindow_Data icinden iki yukari)
+    /// Measurements/ in the project folder (exe: two levels up from Builds/ScreenAsWindow_Data)
     public static string MeasurementDir()
     {
         string dir = Path.GetFullPath(Path.Combine(Application.dataPath, Application.isEditor ? ".." : "../..", "Measurements"));
@@ -414,12 +414,12 @@ public class MonitorTracker : MonoBehaviour
             csv = new StreamWriter(path);
             csv.WriteLine("t,ex,ey,ez,fx,fy,fz,reproj_px,process_ms,points,flow,corner_err_px,fishtank");
             recording = true;
-            Debug.Log($"[Tracker] Kayit basladi: {path}");
+            Debug.Log($"[Tracker] Recording started: {path}");
         }
         else
         {
             csv.Close(); csv = null; recording = false;
-            Debug.Log("[Tracker] Kayit durdu.");
+            Debug.Log("[Tracker] Recording stopped.");
         }
     }
 
@@ -427,18 +427,18 @@ public class MonitorTracker : MonoBehaviour
     {
         if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.R) ToggleRecording();
         if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.L) meter.Begin();
-        // Fish-tank'te manzarayi kapatmamak icin yazi yalniz D, kayit ya da olcum sirasinda cikar.
+        // In fish-tank mode the text shows only with D, while recording or while measuring, so it does not cover the view.
         if (fishTank && !drawDebug && csv == null && !meter.Running && Time.time > view.HintUntil) return;
 
-        // Tek satir: marker siralarinin arasindaki bos seride sigar, marker'lari kapatmaz.
+        // One line: it fits in the empty strip between the marker rows and does not cover the markers.
         var style = new GUIStyle(GUI.skin.label) { fontSize = 18 };
         bool paper = win.MarkerCount > 4 && !fishTank;
         style.normal.textColor = poseValid ? (paper ? new Color(0f, 0.35f, 0f) : Color.green) : Color.red;
-        string pos = poseValid ? $"eye = ({eyeW.x:F0}, {eyeW.y:F0}, {eyeW.z:F0}) mm   reproj {reprojErrorPx:F2} px" : "pose yok";
+        string pos = poseValid ? $"eye = ({eyeW.x:F0}, {eyeW.y:F0}, {eyeW.z:F0}) mm   reproj {reprojErrorPx:F2} px" : "no pose";
         int total = fishTank ? WindowModel.TagCount : win.MarkerCount;
         GUI.Label(new UnityEngine.Rect(400, paper ? 347 : 240, 1300, 28),
-            $"marker {markersFound}/{total}   {trackerFps:F0} fps   {pos}   islem {latencyMs:F0} ms   filtre {(view.useFilter ? "acik" : "kapali")}" +
-            (fishTank ? $"   ongoru {view.leadMs:F0} ms" : "") + (csv != null ? "   ● KAYIT" : ""), style);
+            $"marker {markersFound}/{total}   {trackerFps:F0} fps   {pos}   proc {latencyMs:F0} ms   filter {(view.useFilter ? "on" : "off")}" +
+            (fishTank ? $"   lead {view.leadMs:F0} ms" : "") + (csv != null ? "   ● REC" : ""), style);
         if (meter.Result != "")
             GUI.Label(new UnityEngine.Rect(400, paper ? 707 : 268, 1300, 28), meter.Result, style);
     }

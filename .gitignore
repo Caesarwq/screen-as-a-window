@@ -10,7 +10,7 @@
 *.sln
 *.slnx
 
-# OpenCvSharp binaries: downloaded by OpenCvSharp_Kur.bat
+# OpenCvSharp binaries: downloaded by Install_OpenCvSharp.bat
 /ScreenAsWindow/Assets/Plugins/**/*.dll
 
 # Recordings: only the ones reported in the README
@@ -30,3 +30,20 @@
 __pycache__/
 desktop.ini
 Thumbs.db
+
+# Full backup of the PC version
+/PC_Surumu_Yedek/
+
+# Phone version
+/Telefon/Library/
+/Telefon/Temp/
+/Telefon/obj/
+/Telefon/Logs/
+/Telefon/UserSettings/
+/Telefon/Builds/
+
+# Calibration runs
+/Calibration/runs/
+
+# Unfinished phone version
+/Telefon/

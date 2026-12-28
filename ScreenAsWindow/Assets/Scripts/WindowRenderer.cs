@@ -1,19 +1,19 @@
-// CSE462 - Adim 5 + 6: off-axis render ve birlestirme.
-// Her yeni kamera karesinde: goz -> Kalman -> asimetrik frustum ile render -> 4 koseden homografi ile kareye warp.
-// Tuslar: 1 = tunel testi, 2 = sanal dunya, T = fish-tank modu, yukari/asagi ok = fish-tank ongorusu, L = gecikme olc, C = birlestirme ac/kapa, F = filtre ac/kapa, D = marker cizimleri ac/kapa, R = CSV kaydi.
+// CSE462 - Steps 5 + 6: off-axis rendering and compositing.
+// On every new camera frame: eye -> Kalman -> render with an asymmetric frustum -> warp into the frame with the 4-corner homography.
+// Keys: 1 = tunnel test, 2 = virtual world, T = fish-tank mode, up/down arrow = fish-tank prediction, L = measure latency, C = compositing on/off, F = filter on/off, D = marker drawings on/off, R = CSV recording.
 using UnityEngine;
 
 public class WindowRenderer : MonoBehaviour
 {
-    [Header("Kalman filtresi")]
-    [Tooltip("Beklenen el ivmesi (mm/s^2). Buyuk = daha hizli tepki, daha az yumusatma")]
+    [Header("Kalman filter")]
+    [Tooltip("Expected hand acceleration (mm/s^2). Larger = faster response, less smoothing")]
     public float accelStd = 600f;
-    [Tooltip("Goz olcumunun gurultusu (mm)")]
+    [Tooltip("Noise of the eye measurement (mm)")]
     public float measStd = 3f;
 
     public bool composite = true;
     public bool useFilter = true;
-    [Tooltip("Pencere kenarindaki yumusak gecis (kamera pikseli)")]
+    [Tooltip("Soft transition at the window edge (camera pixels)")]
     public float featherPx = 1.5f;
 
     public Vector3 EyeFiltered { get; private set; }
@@ -30,29 +30,29 @@ public class WindowRenderer : MonoBehaviour
     WastelandWorld wasteland;
     Mesh movingMesh;
     Material cityMat, skyMat;
-    [Tooltip("1 = kalibrasyon tuneli, 2 = kiyamet sonrasi sehir")]
+    [Tooltip("1 = calibration tunnel, 2 = post-apocalyptic city")]
     public int scene = 2;
     long lastTicks;
-    [Header("Fish-tank modu (T)")]
-    [Tooltip("Goz bu kadar ileriye ongorulur (ms): kamera + ekran gecikmesini kapatir. L tusu olcup ayarlar.")]
+    [Header("Fish-tank mode (T)")]
+    [Tooltip("The eye is predicted this far ahead (ms) to make up for camera + screen latency. The L key measures and sets it.")]
     public float leadMs = 170;
-    [Tooltip("Ongorunun ne kadarina guvenilir. 1'in altinda: yon degisiminde daha az savrulur (kayitlardan secildi)")]
+    [Tooltip("How much of the prediction is trusted. Below 1: less overshoot when the direction changes (chosen from recordings)")]
     public float predictGain = 0.8f;
     public float HintUntil { get; private set; }
-    const float MaxPredict = 0.25f;      // poz gelmezse en fazla bu kadar ileri git (sn)
+    const float MaxPredict = 0.25f;      // if no pose arrives, predict at most this far ahead (s)
     Vector3 velocity;
     float lastTankRender;
     LatencyMeter meter;
     float usedMedian;
 
     int lostFrames = 999;
-    const int HoldFrames = 6;      // poz yoksa son pencereyi bu kadar kare tut (~0.2 sn)
+    const int HoldFrames = 6;      // without a pose, keep the last window for this many frames (~0.2 s)
 
     void Start()
     {
         win = GetComponent<WindowModel>();
         tracker = GetComponent<MonitorTracker>();
-        QualitySettings.maxQueuedFrames = 1;      // ekran karti kuyrugunda bekleyen kare = gecikme
+        QualitySettings.maxQueuedFrames = 1;      // a frame waiting in the GPU queue = latency
         kf = new KalmanAxis[3];
         for (int i = 0; i < 3; i++) kf[i] = new KalmanAxis(accelStd, measStd);
 
@@ -61,7 +61,7 @@ public class WindowRenderer : MonoBehaviour
         tunnel = WorldMesh.CalibrationScene(win.widthMm, win.heightMm, lit);
         BuildCity(lit.shader);
 
-        // Sahnedeki varsayilan kamera marker ekranini cizer; sanal dunyayi gormesi gereksiz.
+        // The default scene camera draws the marker screen; it does not need to see the virtual world.
         if (Camera.main != null) Camera.main.cullingMask = 0;
 
         windowRT = new RenderTexture(win.resX, win.resY, 24)
@@ -70,7 +70,7 @@ public class WindowRenderer : MonoBehaviour
             filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Clamp
         };
         cam = new GameObject("EyeCamera").AddComponent<Camera>();
-        cam.enabled = false;                      // yalniz yeni kare gelince elle render edilir
+        cam.enabled = false;                      // rendered by hand, only when a new frame arrives
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.03f, 0.05f, 0.09f);
         cam.targetTexture = windowRT;
@@ -105,9 +105,9 @@ public class WindowRenderer : MonoBehaviour
         if (!on) return;
         float t = Time.time, g = -win.heightMm / 2;
         wasteland.Animate(t).Fill(movingMesh);
-        // Fish-tank'te gecikme hatasi en cok uzak nesnelerde gorunur; daha yogun pus onlari yumusatir.
+        // In fish-tank mode the latency error shows most on far objects; denser fog softens them.
         cityMat.SetVector("_Fog", tracker.fishTank ? new Vector4(350, 2300, 0.7f, 1) : new Vector4(450, 4550, 0.8f, 1));
-        // Normalde gokyuzune pus uygulanmaz; yogun pusta o da ayni renge doner.
+        // Normally the sky gets no fog; in dense fog it takes the same colour.
         skyMat.SetVector("_Fog", tracker.fishTank ? new Vector4(0, 1, 1, 0) : new Vector4(1e6f, 1, 1, 0));
         sky.transform.position = WorldMesh.ToUnity(e.x, e.y, e.z);
         float f = 0.85f + 0.15f * Mathf.Sin(t * 11) * Mathf.Sin(t * 7.3f);
@@ -116,17 +116,17 @@ public class WindowRenderer : MonoBehaviour
         cityMat.SetVector("_FireB", new Vector4(b.x, b.y, b.z, 1.5f * f));
     }
 
-    /// MonitorTracker ana thread'de, her yeni karede cagirir.
+    /// Called by MonitorTracker on the main thread, on every new frame.
     public void OnFrame(Texture2D cameraTex, MonitorTracker.Pose pose, CameraCalibData calib)
     {
-        if (cam == null) return;                  // Start henuz calismadi
+        if (cam == null) return;                  // Start has not run yet
         if (map == null) BuildUndistortMap(calib, cameraTex.width, cameraTex.height);
 
         lostFrames = pose.valid ? 0 : lostFrames + 1;
         if (pose.valid)
         {
             OnPose(pose);
-            if (!tracker.fishTank)       // fish-tank'te render Update'te, ekran hizinda yapilir
+            if (!tracker.fishTank)       // in fish-tank mode rendering is done in Update, at the screen rate
             {
                 Vector3 e = useFilter ? EyeFiltered : pose.eye;
                 UpdateScene(e);
@@ -142,7 +142,7 @@ public class WindowRenderer : MonoBehaviour
         GetComponent<MarkerOverlay>().VideoView.texture = outputRT;
     }
 
-    /// Ayni karenin pozu iki kez gelebilir (fish-tank'te once erken yayinla); ikincisi atlanir.
+    /// The pose of the same frame can arrive twice (published early in fish-tank mode); the second one is skipped.
     public void OnPose(MonitorTracker.Pose p)
     {
         if (p.ticks != lastTicks) UpdateEye(p);
@@ -152,10 +152,10 @@ public class WindowRenderer : MonoBehaviour
     {
         double dt = (p.ticks - lastTicks) / 1e7;
         lastTicks = p.ticks;
-        // Takip uzun sure koptuysa eski hizla devam etme, yeni olcumden basla.
+        // After a long tracking loss, do not keep the old velocity; start from the new measurement.
         if (dt <= 0 || dt > 0.3) { foreach (var k in kf) k.Reset(); dt = 1.0 / 30; }
-        // Az nokta ya da yuksek hata = guvenilmez olcum: filtre ona daha az inanir.
-        // (hiz, fish-tank ongorusu icin)
+        // Few points or a high error = unreliable measurement: the filter trusts it less.
+        // (velocity is for the fish-tank prediction)
         double noise = System.Math.Pow(System.Math.Max(1, 32.0 / p.points) * System.Math.Max(1, p.err), 1.5);
         EyeFiltered = new Vector3((float)kf[0].Update(p.eye.x, dt, noise), (float)kf[1].Update(p.eye.y, dt, noise),
                                   Mathf.Max(20f, (float)kf[2].Update(p.eye.z, dt, noise)));
@@ -178,7 +178,7 @@ public class WindowRenderer : MonoBehaviour
         RenderTank();
     }
 
-    /// Kamera karesi gozun GECMISTEKI yerini verir; ekranda gorunecegi ana gore ileri tasi.
+    /// A camera frame gives where the eye WAS; move it forward to the moment it will be shown on the screen.
     void RenderTank()
     {
         lastTankRender = Time.unscaledTime;
@@ -189,27 +189,27 @@ public class WindowRenderer : MonoBehaviour
         UpdateScene(e);
         RenderWindow(e);
     }
-    // leadMs karenin islenip ana thread'e gelmesini de icerir; o kisim zaten saatle sayiliyor.
+    // leadMs also includes processing the frame and passing it to the main thread; the clock already counts that part.
     const float ProcessSec = 0.016f;
 
     void RenderWindow(Vector3 e)
     {
-        // Yakin duzlem goze yakin: ekrandan disari tasan nesneler (z > 0) da gorunur.
+        // The near plane is close to the eye, so objects that come out of the screen (z > 0) are visible too.
         double[,] m = WindowMath.OffAxis(win.widthMm, win.heightMm, e.x, e.y, e.z, 0.1 * e.z, FarMm);
         var P = new Matrix4x4();
         for (int r = 0; r < 4; r++)
         for (int c = 0; c < 4; c++) P[r, c] = (float)m[r, c];
 
         cam.transform.position = WorldMesh.ToUnity(e.x, e.y, e.z);
-        cam.transform.rotation = Quaternion.identity;   // bakis yonu her zaman ekrana dik
+        cam.transform.rotation = Quaternion.identity;   // the view direction is always perpendicular to the screen
         cam.nearClipPlane = 0.1f * e.z;
         cam.farClipPlane = FarMm;
         cam.projectionMatrix = P;
         cam.Render();
     }
 
-    /// Ekranin 4 kosesi (distorsiyonsuz kamera koordinati) -> pencere dokusu uv'si.
-    /// Bu karenin kendi pozundan hesaplanir; filtre gecikmesi pencere kenarini kaydirmaz.
+    /// The 4 screen corners (undistorted camera coordinates) -> uv of the window texture.
+    /// Computed from the pose of this very frame; filter lag does not shift the window edge.
     Matrix4x4 ScreenHomography(MonitorTracker.Pose p)
     {
         double w = win.widthMm / 2.0, h = win.heightMm / 2.0;
@@ -228,7 +228,7 @@ public class WindowRenderer : MonoBehaviour
         return m;
     }
 
-    /// Her kamera pikseli icin distorsiyonsuz koordinat; bir kez hesaplanir.
+    /// Undistorted coordinate for every camera pixel; computed once.
     void BuildUndistortMap(CameraCalibData calib, int w, int h)
     {
         var k = calib.ScaledTo(w, h);
@@ -236,7 +236,7 @@ public class WindowRenderer : MonoBehaviour
         for (int row = 0; row < h; row++)
         for (int x = 0; x < w; x++)
         {
-            int y = h - 1 - row;                   // Unity dokusunda 0. satir en alttadir
+            int y = h - 1 - row;                   // row 0 of a Unity texture is at the bottom
             WindowMath.Undistort(x, y, k.fx, k.fy, k.cx, k.cy, k.dist, out double nx, out double ny);
             int i = 2 * (row * w + x);
             data[i] = (float)nx; data[i + 1] = (float)ny;

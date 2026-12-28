@@ -1,13 +1,13 @@
 """
-CSE462 - Adim 1a: ChArUco kalibrasyon tahtasi uretici.
+CSE462 - Step 1a: ChArUco calibration board generator.
 
-A4 yatay sayfaya 300 DPI'da, GERCEK boyutta bir ChArUco tahtasi uretir.
-Cikti: charuco_A4.png ve charuco_A4.pdf
-YAZDIRIRKEN: "Gercek boyut / %100 / Actual size" sec, "sayfaya sigdir" KAPALI olsun.
-Yazdirdiktan sonra bir kareyi cetvelle olc; 30.0 mm degilse olctugun degeri
-calibrate_camera.py'ye --square ile ver (marker = square * 22/30).
+Creates a ChArUco board in its TRUE size on a landscape A4 page at 300 DPI.
+Output: charuco_A4.png and charuco_A4.pdf
+WHEN PRINTING: choose "Actual size / 100%" and turn "Fit to page" OFF.
+After printing, measure one square with a ruler; if it is not 30.0 mm, pass the measured value
+to calibrate_camera.py with --square (marker = square * 22/30).
 
-Kullanim:
+Usage:
     pip install opencv-contrib-python pillow
     python generate_charuco.py
 """
@@ -15,8 +15,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-SQUARES_X, SQUARES_Y = 7, 5        # kare sayisi (yatay, dikey)
-SQUARE_MM, MARKER_MM = 30.0, 22.0  # kare ve marker kenari (mm)
+SQUARES_X, SQUARES_Y = 7, 5        # number of squares (horizontal, vertical)
+SQUARE_MM, MARKER_MM = 30.0, 22.0  # square and marker side (mm)
 DICT = cv2.aruco.DICT_5X5_100
 DPI = 300
 A4_W_MM, A4_H_MM = 297.0, 210.0
@@ -41,4 +41,4 @@ cv2.putText(page, label, (x0, page_h - 60), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
 
 cv2.imwrite("charuco_A4.png", page)
 Image.fromarray(page).save("charuco_A4.pdf", resolution=DPI)
-print(f"Kaydedildi: charuco_A4.png / charuco_A4.pdf  (tahta {SQUARES_X*SQUARE_MM:.0f} x {SQUARES_Y*SQUARE_MM:.0f} mm)")
+print(f"Saved: charuco_A4.png / charuco_A4.pdf  (board {SQUARES_X*SQUARE_MM:.0f} x {SQUARES_Y*SQUARE_MM:.0f} mm)")

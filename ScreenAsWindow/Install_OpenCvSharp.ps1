@@ -1,4 +1,4 @@
-# OpenCvSharp 4.11 paketlerini resmi nuget.org adresinden indirir ve Assets/Plugins icine koyar.
+# Downloads the OpenCvSharp 4.11 packages from the official nuget.org address into Assets/Plugins.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Force -Path $tmp, "$plug\OpenCvSharp", "$plug\x86_
 
 function Get-Package($id, $ver) {
     $l = $id.ToLower()
-    Write-Host "Indiriliyor: $id $ver"
+    Write-Host "Downloading: $id $ver"
     $zip = Join-Path $tmp "$l.zip"
     Invoke-WebRequest -UseBasicParsing -Uri "https://api.nuget.org/v3-flatcontainer/$l/$ver/$l.$ver.nupkg" -OutFile $zip
     $dir = Join-Path $tmp $l
@@ -27,5 +27,5 @@ Copy-Item "$c\lib\netstandard2.0\System.Runtime.CompilerServices.Unsafe.dll" "$p
 Copy-Item "$b\runtimes\win-x64\native\*.dll" "$plug\x86_64" -Force
 
 Write-Host ""
-Write-Host "TAMAM. Kopyalanan dosyalar:" -ForegroundColor Green
+Write-Host "DONE. Copied files:" -ForegroundColor Green
 Get-ChildItem $plug -Recurse -Filter *.dll | ForEach-Object { Write-Host "  $($_.Name)  $([math]::Round($_.Length/1MB,1)) MB" }

@@ -1,4 +1,4 @@
-// Menu: AR462 > 1 Sahneyi Kur, AR462 > 2 Derle ve Calistir
+// Menu: AR462 > 1 Create Scene, AR462 > 2 Build and Run
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -7,11 +7,11 @@ public static class ProjectSetup
 {
     const string ScenePath = "Assets/Scenes/Main.unity";
 
-    [MenuItem("AR462/1 Sahneyi Kur")]
+    [MenuItem("AR462/1 Create Scene")]
     public static void CreateScene()
     {
         if (System.IO.File.Exists(ScenePath) &&
-            !EditorUtility.DisplayDialog("AR462", "Main sahnesi zaten var. Bastan kurulsun mu?", "Evet", "Hayir"))
+            !EditorUtility.DisplayDialog("AR462", "The Main scene already exists. Create it again?", "Yes", "No"))
             return;
 
         var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
@@ -26,10 +26,10 @@ public static class ProjectSetup
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
         PlayerSettings.runInBackground = true;
         AssetDatabase.SaveAssets();
-        Debug.Log("[AR462] Sahne hazir: " + ScenePath);
+        Debug.Log("[AR462] Scene ready: " + ScenePath);
     }
 
-    [MenuItem("AR462/2 Derle ve Calistir")]
+    [MenuItem("AR462/2 Build and Run")]
     public static void BuildAndRun()
     {
         BuildPipeline.BuildPlayer(new[] { ScenePath }, "Builds/ScreenAsWindow.exe",

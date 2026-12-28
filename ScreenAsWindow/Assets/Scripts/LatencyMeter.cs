@@ -1,7 +1,7 @@
-// Uctan uca gecikme olcumu (L tusu).
-// Laptop ekraninda ozel bir marker aniden gosterilir; kamerada goruldugu kareye kadar gecen sure olculur.
-// Bu sure = ekran tazeleme + pozlama + telefondan aktarim + marker tespiti + ana thread'e ulasma.
-// Telefon sabit durmali ve ekrani gormeli. Sonuc Measurements/latency_*.csv dosyasina yazilir.
+// End-to-end latency measurement (L key).
+// A special marker suddenly appears on the laptop screen; the time until the camera frame that shows it is measured.
+// This time = screen refresh + exposure + transfer from the phone + marker detection + delivery to the main thread.
+// The phone must be still and must see the screen. The result is written to Measurements/latency_*.csv.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -12,7 +12,7 @@ public class LatencyMeter : MonoBehaviour
     const int Samples = 40;
     public bool Running { get; private set; }
     public string Result { get; private set; } = "";
-    /// Olculen medyan (ms); olcum yapilmadiysa 0.
+    /// Measured median (ms); 0 if nothing was measured yet.
     public float MedianMs { get; private set; }
 
     MarkerOverlay overlay;
@@ -27,21 +27,21 @@ public class LatencyMeter : MonoBehaviour
 
     public void Begin()
     {
-        if (Running) { Stop("iptal edildi"); return; }
-        ms.Clear(); missed = 0; Running = true; Result = "olculuyor, telefonu sabit tut";
+        if (Running) { Stop("cancelled"); return; }
+        ms.Clear(); missed = 0; Running = true; Result = "measuring, hold the phone still";
         Set(false);
         nextAt = Now + 0.8;
     }
 
-    /// Her yeni kamera karesinde: ozel marker bu karede goruldu mu?
+    /// On every new camera frame: was the special marker seen in it?
     public void OnFrame(bool seen)
     {
         if (!Running || !shown || !seen) return;
         ms.Add((float)((Now - shownAt) * 1000));
         Set(false);
-        // Rastgele bekleme: olcum kamera kare fazina kilitlenmesin.
+        // Random wait, so that the measurement does not lock to the camera frame phase.
         nextAt = Now + 0.45 + 0.3 * UnityEngine.Random.value;
-        Result = $"olculuyor {ms.Count}/{Samples}";
+        Result = $"measuring {ms.Count}/{Samples}";
         if (ms.Count >= Samples) Finish();
     }
 
@@ -51,14 +51,14 @@ public class LatencyMeter : MonoBehaviour
         if (!shown) { Set(true); shownAt = Now; nextAt = Now + 1.5; }
         else
         {
-            Set(false); nextAt = Now + 0.6;                    // 1.5 sn'de gorulmedi
-            if (++missed > 8) Stop("marker gorulmedi, telefonu ekrana dogrult");
+            Set(false); nextAt = Now + 0.6;                    // not seen within 1.5 s
+            if (++missed > 8) Stop("marker not seen, point the phone at the screen");
         }
     }
 
     void Set(bool on) { shown = on; overlay.ShowLatencyMarker(on); }
 
-    void Stop(string why) { Running = false; Set(false); Result = "gecikme: " + why; }
+    void Stop(string why) { Running = false; Set(false); Result = "latency: " + why; }
 
     void Finish()
     {
@@ -72,7 +72,7 @@ public class LatencyMeter : MonoBehaviour
             w.WriteLine("latency_ms");
             foreach (float m in ms) w.WriteLine(m.ToString("F1", inv));
         }
-        Stop($"medyan {MedianMs:F0} ms (en az {s[0]:F0}, %90 {s[(int)(s.Count * 0.9f)]:F0})");
+        Stop($"median {MedianMs:F0} ms (min {s[0]:F0}, p90 {s[(int)(s.Count * 0.9f)]:F0})");
         Debug.Log("[Latency] " + Result);
     }
 }

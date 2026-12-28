@@ -1,12 +1,12 @@
-"""Iriun ayarlari yeniden girildikten sonra: eski kalibrasyon hala gecerli mi?
+"""After entering the Iriun settings again: is the old calibration still valid?
 
-1. charuco_screen_1920x1080.png'yi laptop ekraninda tam ekran ac.
-2. python calib_check.py            (kamera numarasi farkliysa: python calib_check.py 0)
-3. SPACE ile 10 kare al: 40-70 cm, cogu 30-45 derece egik, farkli yonlerden.
-4. c = sonucu goster | u = son kareyi sil | q = cik
+1. Open charuco_screen_1920x1080.png full screen on the laptop.
+2. python calib_check.py            (if the camera number is different: python calib_check.py 0)
+3. Take 10 views with SPACE: 40-70 cm away, most tilted by 30-45 degrees, from different directions.
+4. c = show the result | u = delete the last view | q = quit
 
-Sadece odak uzakligini yeniden kestirir, camera_calib.json'u DEGISTIRMEZ.
-Sag taraftaki goruntu distorsiyonu duzeltilmis halidir: duz kenarlar duz gorunmeli.
+It only estimates the focal length again and does NOT change camera_calib.json.
+The image on the right is undistorted: straight edges should look straight.
 """
 import json
 import os
@@ -17,7 +17,7 @@ import numpy as np
 
 
 def estimate_focal(obj, img, size, K, dist):
-    """Merkez ve distorsiyon sabit; yalniz fx, fy serbest."""
+    """Centre and distortion fixed; only fx, fy are free."""
     flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_TANGENT_DIST
              | cv2.CALIB_FIX_K1 | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3)
     rms, K2, _, _, _ = cv2.calibrateCamera(obj, img, size, K.copy(), dist.copy(), flags=flags)
@@ -25,7 +25,7 @@ def estimate_focal(obj, img, size, K, dist):
 
 
 def main():
-    c = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_calib.json")))
+    c = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "camera_calib.json")))
     K, dist = np.array(c["K"], np.float64), np.array(c["dist"], np.float64)
     size = (c["image_width"], c["image_height"])
     b = c["board"]
@@ -41,15 +41,15 @@ def main():
     while True:
         ok, f = cap.read()
         if not ok:
-            print("kare okunamadi"); break
+            print("could not read a frame"); break
         if (f.shape[1], f.shape[0]) != size:
-            print("Cozunurluk kalibrasyondan farkli:", f.shape); break
+            print("Resolution differs from the calibration:", f.shape); break
         cc, ci, _, _ = detector.detectBoard(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY))
         n = 0 if ci is None else len(ci)
         u = cv2.remap(f, m1, m2, cv2.INTER_LINEAR)
-        cv2.putText(f, f"corners: {n}   kare: {len(obj)}/10", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1,
+        cv2.putText(f, f"corners: {n}   views: {len(obj)}/10", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1,
                     (0, 255, 0) if n >= 12 else (0, 0, 255), 2)
-        cv2.imshow("sol: ham | sag: duzeltilmis", cv2.resize(np.hstack([f, u]), None, fx=0.7, fy=0.7))
+        cv2.imshow("left: raw | right: undistorted", cv2.resize(np.hstack([f, u]), None, fx=0.7, fy=0.7))
         k = cv2.waitKey(1) & 0xFF
         if k == ord("q"):
             break
@@ -58,16 +58,16 @@ def main():
         if k == ord(" ") and n >= 12:
             o, i = board.matchImagePoints(cc, ci)
             obj.append(o.astype(np.float32)); img.append(i.astype(np.float32))
-            print("kare", len(obj))
+            print("view", len(obj))
         if k == ord("c"):
             if len(obj) < 8:
-                print("En az 8 kare gerekli."); continue
+                print("At least 8 views are needed."); continue
             rms, fx, fy = estimate_focal(obj, img, size, K, dist)
             d = 100 * ((fx + fy) / (K[0, 0] + K[1, 1]) - 1)
             good = abs(d) < 1.0 and rms < 0.6
-            print(f"fx {K[0, 0]:.1f} -> {fx:.1f}   fark %{d:+.2f}   RMS {rms:.3f} px")
-            print("SONUC: kalibrasyon GECERLI" if good else
-                  "SONUC: odak tutmadi. Netlik degerini kontrol et ya da calibrate_camera.py ile yeniden kalibre et.")
+            print(f"fx {K[0, 0]:.1f} -> {fx:.1f}   difference {d:+.2f}%   RMS {rms:.3f} px")
+            print("RESULT: the calibration is VALID" if good else
+                  "RESULT: the focal length does not match. Check the focus setting or calibrate again with calibrate_camera.py.")
     cap.release()
     cv2.destroyAllWindows()
 

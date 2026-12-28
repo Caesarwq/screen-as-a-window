@@ -1,5 +1,5 @@
-// Sanal dunyanin isigi: yonlu gunes + ortam + iki titrek ates, yuzey kiri (3B gurultu) ve mesafe pusu.
-// Kose rengi alfasi 0 ise nesne isik almaz (ates, golge, gokyuzu).
+// Lighting of the virtual world: directional sun + ambient + two flickering fires, surface grime (3D noise) and distance fog.
+// If the vertex colour alpha is 0, the object is not lit (fire, shadow, sky).
 Shader "AR462/VirtualLit"
 {
     Properties
@@ -60,10 +60,10 @@ Shader "AR462/VirtualLit"
             {
                 float3 n = normalize(i.n);
                 float3 light = _Ambient.rgb * (0.8 + 0.2 * n.y) + _SunColor.rgb * saturate(dot(n, normalize(_Sun.xyz)));
-                light *= lerp(0.6, 1, saturate((i.w.y - _Ground) / 70 + saturate(n.y)));       // yere yakin kosede karanlik
+                light *= lerp(0.6, 1, saturate((i.w.y - _Ground) / 70 + saturate(n.y)));       // darkness in corners near the ground
                 light += fire(_FireA, i.w, n) + fire(_FireB, i.w, n);
                 float dist = distance(i.w, _WorldSpaceCameraPos);
-                float fine = lerp(noise(i.w / 5.0), 0.5, saturate(dist / 2200));                 // uzakta ince doku karinca yapmasin
+                float fine = lerp(noise(i.w / 5.0), 0.5, saturate(dist / 2200));                 // keeps fine texture from shimmering far away
                 float g = 0.55 * noise(i.w / 38.0) + 0.45 * fine;
                 float grime = 1 + _Fog.w * (g - 0.55) * 1.5;
                 float3 col = lerp(i.color.rgb, i.color.rgb * light * grime, step(0.5, i.color.a));

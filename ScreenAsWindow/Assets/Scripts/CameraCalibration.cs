@@ -1,5 +1,5 @@
-// CSE462 - Adim 1 ciktisini (camera_calib.json) Unity'ye yukler.
-// Dosyayi Assets/StreamingAssets/camera_calib.json olarak koy.
+// CSE462 - Loads the result of step 1 (camera_calib.json) into Unity.
+// The file belongs at Assets/StreamingAssets/camera_calib.json.
 using System.IO;
 using UnityEngine;
 
@@ -14,15 +14,15 @@ public class CameraCalibData
 
     public double[,] K => new double[,] { { fx, 0, cx }, { 0, fy, cy }, { 0, 0, 1 } };
 
-    /// Kamera farkli cozunurlukte acildiysa (ayni en-boy orani) K'yi olcekle.
+    /// Scales K if the camera opened at another resolution with the same aspect ratio.
     public CameraCalibData ScaledTo(int w, int h)
     {
         if (w == image_width && h == image_height) return this;
         double sx = (double)w / image_width, sy = (double)h / image_height;
         if (System.Math.Abs(sx - sy) > 1e-3)
-            Debug.LogError($"[Calib] En-boy orani farkli! Kalibrasyon {image_width}x{image_height}, kamera {w}x{h}. Ayni cozunurlukte tekrar kalibre et.");
+            Debug.LogError($"[Calib] Aspect ratio differs! Calibration {image_width}x{image_height}, camera {w}x{h}. Calibrate again at the same resolution.");
         else
-            Debug.LogWarning($"[Calib] K, {image_width}x{image_height} -> {w}x{h} olceklendi. En iyisi ayni cozunurlukte kalibre etmek.");
+            Debug.LogWarning($"[Calib] K scaled from {image_width}x{image_height} to {w}x{h}. Calibrating at the same resolution is better.");
         return new CameraCalibData
         {
             image_width = w, image_height = h,
@@ -36,7 +36,7 @@ public class CameraCalibData
         string path = Path.Combine(Application.streamingAssetsPath, fileName);
         if (!File.Exists(path))
         {
-            Debug.LogError($"[Calib] Bulunamadi: {path}");
+            Debug.LogError($"[Calib] Not found: {path}");
             return null;
         }
         var d = JsonUtility.FromJson<CameraCalibData>(File.ReadAllText(path));

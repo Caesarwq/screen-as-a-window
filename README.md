@@ -58,25 +58,28 @@ For every camera frame:
 git clone https://github.com/Caesarwq/screen-as-a-window.git
 ```
 
-Run `ScreenAsWindow/OpenCvSharp_Kur.bat` **before opening Unity**. It downloads OpenCvSharp 4.11 from nuget.org into `Assets/Plugins` (the binaries are not stored in this repository). Then add the `ScreenAsWindow` folder in Unity Hub and open it.
+Run `ScreenAsWindow/Install_OpenCvSharp.bat` **before opening Unity**. It downloads OpenCvSharp 4.11 from nuget.org into `Assets/Plugins` (the binaries are not stored in this repository). Then add the `ScreenAsWindow` folder in Unity Hub and open it.
 
 ### 2. Calibrate the camera
 
 Use the same resolution, zoom and focus as in the demo. If any of them changes, calibrate again.
 
-1. Open `Calibration/charuco_screen_1920x1080.png` full screen on the tracked display. One square is 200 px wide, so its size is `200 × screen width in mm / 1920` (39.78 mm on a 381.9 mm wide screen). Alternatively, print `charuco_A4.pdf` at 100% and measure a square.
-2. Run:
+1. Lock the focus and exposure of the phone and connect it as a webcam.
+2. Double-click `1_CALIBRATE.bat`, or run:
 
    ```
    cd Calibration
-   python calibrate_camera.py --cam 1 --square 39.78
+   python guided_calibration.py --cam 1 --width-mm 381.9
    ```
-3. Move the phone and press **Space** to save 30 or more sharp views. Include tilted views and place the board in **all four corners of the image**. Poor corner coverage gives a low RMS error but bends the window near the image corners.
-4. Press **c** to calibrate. Aim for an RMS error below 0.5 px. Other keys: **u** undo, **x** drop the three worst views, **q** quit.
 
-The result is saved to `Calibration/camera_calib.json` and copied to `Assets/StreamingAssets`, where Unity reads it.
+   `--width-mm` is the visible width of the tracked screen in millimetres. If camera 1 is not the phone, try 0 or 2.
+3. The ChArUco board appears full screen. Move the phone and follow the instructions on the screen. A view is taken automatically when the image is sharp and still and adds a new image region or viewing angle. Red cells still need points. Keys: **Space** take a view, **u** undo, **c** calibrate now, **q** cancel.
+4. The tool reports the RMS error (aim for below 0.5 px), the error on views left out of the fit, and the error near the image corners. Poor corner coverage gives a low RMS error but bends the window near the image corners.
+5. Answer **y** (yes) to use the new calibration in the program, or **n** (no) to only save it.
 
-If `--cam 1` is not the phone, try 0 or 2.
+Every run is kept in `Calibration/runs`. To switch between calibrations, run `2_SELECT_CALIBRATION.bat`. The program reads the calibration at start-up, so no rebuild is needed.
+
+`Calibration/manual_calibration` holds the earlier manual tool, in which every view is taken by hand. The calibration used for the reported results was made with it. For a printed board, use `calibrate_camera.py` with `charuco_A4.pdf` from that folder. It overwrites `camera_calib.json`.
 
 ### 3. Set the screen size
 
@@ -91,7 +94,7 @@ Measure the **visible** area of the tracked screen with a ruler, without the bez
 ### 4. Build and run
 
 1. Set the displays to **Extend**, with the tracked screen as the primary display.
-2. In Unity choose **AR462 → 2 Derle ve Calistir** (build and run).
+2. In Unity choose **AR462 → 2 Build and Run**.
 3. The markers appear on the tracked screen and the composited view on the second display. Point the phone at the tracked screen from 30 cm to 1 m.
 
 Always test with the build. The Editor's Game view scales the markers, so distances would be wrong.
@@ -119,6 +122,7 @@ Measured with a 17.3" 1920×1080 screen and a 1280×720, 30 fps phone camera. Th
 | Measure | Value |
 |---|---|
 | Calibration RMS error | 0.223 px (93 views) |
+| Repeated calibration, next day | 0.221 px (64 views), focal length within 0.1% |
 | Frame rate | 30.0 fps (limited by the camera) |
 | End-to-end latency | 158 ms median (139–179 ms, 40 samples) |
 | Pose reprojection error | 0.64 px median |
@@ -131,6 +135,8 @@ Measured with a 17.3" 1920×1080 screen and a 1280×720, 30 fps phone camera. Th
 | Fish-tank | 1.30 / 2.76 | 1.65 / 2.68 | 1.86 / 3.87 | – |
 
 The marker at each screen corner is left out of the pose estimate, then its outer corner (about 1 cm from the screen corner) is projected and compared with its detected position. For fish-tank mode this measures tracking only, not the shift caused by latency.
+
+**Independent check:** on eight still frames, the corners were also detected without markers, by intersecting lines fitted to the edges of the white area (2.8 mm inside the screen corner). Over 32 corners the error is 0.78 px median and 2.37 px maximum.
 
 **Jitter** of the eye position:
 
@@ -151,9 +157,12 @@ Frame-to-frame jitter is the median magnitude of the second difference of the po
 ## Repository layout
 
 ```
-Calibration/                 ChArUco board, calibration and check scripts, camera_calib.json
+1_CALIBRATE.bat              guided camera calibration
+2_SELECT_CALIBRATION.bat     switch between saved calibrations
+Calibration/                 guided calibration, saved calibrations, camera_calib.json
+  manual_calibration/        earlier manual tool, check script and printable ChArUco board
 Docs/images/                 screenshots
-K_config/                    optional script that restores the Iriun camera sliders over adb
+K_config/                    optional script that restores the Iriun camera sliders over USB (`python iriun_settings.py apply`)
 ScreenAsWindow/              Unity project
   Assets/Scripts/
     WindowModel.cs           screen size, marker layout, pixel-to-mm conversion
